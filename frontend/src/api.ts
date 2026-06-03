@@ -504,12 +504,35 @@ export const api = {
     programName: string,
     asOfDate: string,
     predictionMode: PredictionMode = 'none',
-  ) =>
-    fetchApi<WorldRankingResponse>('/world-ranking', {
+    selectedEventIds?: string[],
+  ) => {
+    const params: Record<string, string> = {
       program_name: programName,
       as_of_date: asOfDate,
       prediction_mode: predictionMode,
-    }),
+    }
+    // 配列が渡された場合は常に送信する（空配列 = 「何も選択していない」を意味する）
+    if (selectedEventIds !== undefined) {
+      params['selected_event_ids'] = selectedEventIds.join(',')
+    }
+    return fetchApi<WorldRankingResponse>('/world-ranking', params)
+  },
+  importWtStartlist: (params: {
+    wt_event_id: number;
+    race_name: string;
+    race_date: string;
+    win_points?: number;
+  }) => {
+    const queryParams: Record<string, string> = {
+      race_name: params.race_name,
+      race_date: params.race_date,
+    }
+    if (params.win_points != null) queryParams['win_points'] = String(params.win_points)
+    return postQueryApi<{ message: string; event_id: string; race_id: number; entries: number }>(
+      `/admin/wt/import-startlist/${params.wt_event_id}`,
+      queryParams,
+    )
+  },
   uploadRaceResult: (params: {
     file: File;
     race_name: string;

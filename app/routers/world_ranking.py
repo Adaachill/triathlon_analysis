@@ -71,6 +71,7 @@ def _compute_rankings(
     prediction_mode: str,
     all_races: list[Race],
     today: date,
+    selected_event_ids: set[str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """
     ランキングを計算して (rankings, predicted_races) を返す。
@@ -98,8 +99,10 @@ def _compute_rankings(
 
         if period1_start < r.date <= cutoff:
             if is_future and prediction_mode != "none":
-                period1_race_ids.add(r.id)
-                future_race_ids.add(r.id)
+                # 選択された大会のみ予測対象とする（指定なしの場合は全未来大会）
+                if selected_event_ids is None or (r.event_id and r.event_id in selected_event_ids):
+                    period1_race_ids.add(r.id)
+                    future_race_ids.add(r.id)
             elif not is_future:
                 period1_race_ids.add(r.id)
         elif period2_start < r.date <= period1_start:
@@ -392,6 +395,10 @@ async def get_world_ranking(
         "none",
         description="予測モード: none / previous_year / startlist",
     ),
+    selected_event_ids: str | None = Query(
+        None,
+        description="予測対象として選択された WT/Algolia event_id のカンマ区切り。未指定の場合は全未来大会が対象。",
+    ),
     session: Session = Depends(get_db),
 ):
     """
@@ -412,7 +419,11 @@ async def get_world_ranking(
     period1_start = as_of - timedelta(days=365)
     period2_start = as_of - timedelta(days=730)
 
-    cache_key = (program_name, as_of_date, prediction_mode)
+    selected_set: set[str] | None = None
+    if selected_event_ids is not None:
+        selected_set = {s for s in (x.strip() for x in selected_event_ids.split(",")) if s}
+
+    cache_key = (program_name, as_of_date, prediction_mode, selected_event_ids)
     cached = _get_wr_cache(cache_key)
     if cached:
         rankings, predicted_races, baseline_rankings = cached
@@ -433,6 +444,7 @@ async def get_world_ranking(
             prediction_mode=prediction_mode,
             all_races=list(all_races),
             today=today,
+            selected_event_ids=selected_set,
         )
 
         baseline_rankings = None
