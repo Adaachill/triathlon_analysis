@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { api, getUpcomingEvents } from '../api'
 import type { WorldRankingEntry, WorldRankingRace, WorldRankingPredictedRace, AlgoliaEvent, PredictionMode } from '../api'
@@ -118,13 +118,14 @@ export default function WorldRanking() {
   const [error, setError] = useState<string | null>(null)
   const [expandedAthletes, setExpandedAthletes] = useState<Set<string>>(new Set())
 
-  // スタートリストアップロード用
-  const [uploadingEventId, setUploadingEventId] = useState<number | null>(null)
-  const [uploadError, setUploadError] = useState<string | null>(null)
-  const [uploadSuccess, setUploadSuccess] = useState<number | null>(null)
-  const [raceNameInputs, setRaceNameInputs] = useState<Record<number, string>>({})
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const uploadTargetEventId = useRef<string | null>(null)
+  // スタートリスト自動取得用
+  // - selectedEventIds: 予測対象としてチェックされた WT event_id
+  // - importedEventIds: 既に WT から取得済みの event_id
+  // - importingEventId / importErrors: 取得中・取得失敗の状態
+  const [selectedEventIds, setSelectedEventIds] = useState<Set<string>>(new Set())
+  const [importedEventIds, setImportedEventIds] = useState<Set<string>>(new Set())
+  const [importingEventId, setImportingEventId] = useState<number | null>(null)
+  const [importErrors, setImportErrors] = useState<Record<number, string>>({})
 
   useEffect(() => {
     api.getPrograms().then((r) => {
@@ -156,15 +157,21 @@ export default function WorldRanking() {
     return directDate
   }, [dateMode, selectedEvent, directDate])
 
+  // 予測対象 event_id（startlist モード時のみ、選択された Algolia event_id を送る）
+  const selectedEventIdsArr = useMemo(
+    () => (predictionMode === 'startlist' ? Array.from(selectedEventIds) : undefined),
+    [predictionMode, selectedEventIds],
+  )
+
   useEffect(() => {
     if (!program || !asOfDate) return
     setLoading(true)
     setError(null)
-    api.getWorldRanking(program, asOfDate, predictionMode)
+    api.getWorldRanking(program, asOfDate, predictionMode, selectedEventIdsArr)
       .then(setData)
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
-  }, [program, asOfDate, predictionMode])
+  }, [program, asOfDate, predictionMode, selectedEventIdsArr])
 
   const toggleExpand = (athleteId: string) => {
     setExpandedAthletes((prev) => {
@@ -175,36 +182,44 @@ export default function WorldRanking() {
     })
   }
 
-  const handleUploadClick = (ev: AlgoliaEvent) => {
-    const raceName = raceNameInputs[ev.id] ?? ev.name ?? ''
-    uploadTargetEventId.current = JSON.stringify({ id: ev.id, date: ev.start_date, name: raceName })
-    setUploadingEventId(ev.id)
-    setUploadError(null)
-    setUploadSuccess(null)
-    fileInputRef.current?.click()
-  }
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file || !uploadTargetEventId.current) {
-      setUploadingEventId(null)
+  const handleTogglePredict = async (ev: AlgoliaEvent) => {
+    const idStr = String(ev.id)
+    const isChecked = selectedEventIds.has(idStr)
+    if (isChecked) {
+      // チェック解除：選択から外す（取得済みデータはDBに残るが予測には含めない）
+      setSelectedEventIds((prev) => {
+        const next = new Set(prev)
+        next.delete(idStr)
+        return next
+      })
       return
     }
-    const targetInfo = JSON.parse(uploadTargetEventId.current)
-    const targetId = String(targetInfo.id)
-    const targetDate = targetInfo.date
-    const targetName = targetInfo.name || undefined
-    try {
-      await api.uploadStartlist(file, targetId, targetDate, targetName)
-      setUploadSuccess(Number(targetId))
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'アップロードに失敗しました')
-      setUploadingEventId(null)
-    } finally {
-      setUploadingEventId(null)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-      uploadTargetEventId.current = null
+    // チェック：必要なら WT から自動取得し、選択に追加
+    if (!importedEventIds.has(idStr)) {
+      setImportingEventId(ev.id)
+      setImportErrors((prev) => {
+        const { [ev.id]: _, ...rest } = prev
+        return rest
+      })
+      try {
+        await api.importWtStartlist({
+          wt_event_id: ev.id,
+          race_name: ev.name,
+          race_date: ev.start_date,
+        })
+        setImportedEventIds((prev) => new Set(prev).add(idStr))
+      } catch (err) {
+        setImportErrors((prev) => ({
+          ...prev,
+          [ev.id]: err instanceof Error ? err.message : '取得失敗',
+        }))
+        setImportingEventId(null)
+        return
+      } finally {
+        setImportingEventId(null)
+      }
     }
+    setSelectedEventIds((prev) => new Set(prev).add(idStr))
   }
 
   const today = todayStr()
@@ -323,51 +338,39 @@ export default function WorldRanking() {
         {dateMode === 'from_race' && selectedEvent && eventsInRange.length > 0 && (
           <div className="wr-events-in-range-section">
             <div className="wr-events-in-range-label">
-              期間内の大会: {asOfDate}まで（{eventsInRange.length}件）
+              期間内の大会: {asOfDate}まで（{eventsInRange.length}件） — チェックした大会のスタートリストから順位を予測します
             </div>
-            {uploadError && <p className="wr-upload-error">{uploadError}</p>}
-            {/* 非表示のファイル選択input */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx"
-              style={{ display: 'none' }}
-              onChange={handleFileChange}
-            />
             <div className="wr-events-in-range-list">
-              {eventsInRange.map((ev) => (
-                <div key={ev.id} className={`wr-event-row ${ev.startlist_available ? 'wr-event-startlist' : 'wr-event-no-startlist'}`}>
-                  <span className={`wr-event-sl-badge ${ev.startlist_available ? 'wr-badge-available' : 'wr-badge-unavailable'}`}>
-                    {ev.startlist_available ? 'SL公開済' : 'SL未公開'}
-                  </span>
-                  <span className="wr-event-row-name">{ev.name}</span>
-                  <span className="wr-event-row-date">{ev.start_date}</span>
-                  {ev.startlist_available && (
-                    uploadSuccess === ev.id ? (
-                      <span className="wr-upload-success-badge">✓ 登録済</span>
-                    ) : (
-                      <>
+              {eventsInRange.map((ev) => {
+                const idStr = String(ev.id)
+                const isChecked = selectedEventIds.has(idStr)
+                const isImporting = importingEventId === ev.id
+                const importErr = importErrors[ev.id]
+                const isImported = importedEventIds.has(idStr)
+                return (
+                  <div key={ev.id} className={`wr-event-row ${ev.startlist_available ? 'wr-event-startlist' : 'wr-event-no-startlist'}`}>
+                    <span className={`wr-event-sl-badge ${ev.startlist_available ? 'wr-badge-available' : 'wr-badge-unavailable'}`}>
+                      {ev.startlist_available ? 'SL公開済' : 'SL未公開'}
+                    </span>
+                    <span className="wr-event-row-name">{ev.name}</span>
+                    <span className="wr-event-row-date">{ev.start_date}</span>
+                    {ev.startlist_available && (
+                      <label className={`wr-event-predict-check ${isChecked ? 'checked' : ''}`} title="チェックすると WT からスタートリストを自動取得し、この大会の順位を予測に含めます">
                         <input
-                          type="text"
-                          className="wr-race-name-input"
-                          value={raceNameInputs[ev.id] ?? ev.name ?? ''}
-                          onChange={(e) => setRaceNameInputs((prev) => ({ ...prev, [ev.id]: e.target.value }))}
-                          placeholder="大会名（例: 2026 Para Series Yokohama）"
-                          disabled={uploadingEventId !== null}
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={isImporting || (importingEventId !== null && !isImporting)}
+                          onChange={() => handleTogglePredict(ev)}
                         />
-                        <button
-                          type="button"
-                          className="wr-sl-upload-btn"
-                          onClick={() => handleUploadClick(ev)}
-                          disabled={uploadingEventId !== null}
-                        >
-                          {uploadingEventId === ev.id ? '処理中...' : '📂 SLアップロード'}
-                        </button>
-                      </>
-                    )
-                  )}
-                </div>
-              ))}
+                        <span>
+                          {isImporting ? '取得中...' : isChecked ? '予測に含める' : isImported ? '予測に含める（取得済）' : '予測に含める'}
+                        </span>
+                      </label>
+                    )}
+                    {importErr && <span className="wr-upload-error">{importErr}</span>}
+                  </div>
+                )
+              })}
             </div>
           </div>
         )}
@@ -391,7 +394,7 @@ export default function WorldRanking() {
             </label>
             <label className="wr-prediction-option">
               <input type="radio" name="predictionMode" value="startlist" checked={predictionMode === 'startlist'} onChange={() => setPredictionMode('startlist')} />
-              <span>スタートリスト（アップロード済み）で予測</span>
+              <span>スタートリストで予測（World Triathlon から自動取得）</span>
             </label>
           </div>
           {predictionMode === 'previous_year' && (
@@ -401,7 +404,7 @@ export default function WorldRanking() {
           )}
           {predictionMode === 'startlist' && (
             <p className="wr-predictions-note">
-              ※ 上記の大会リストからSLをアップロードした大会に登録済みの参加者を使用し、<strong>強さランク順</strong>で予測順位を決定します。
+              ※ 下の大会リストでチェックした大会のスタートリストを World Triathlon から自動取得し、<strong>強さランク順</strong>で予測順位を決定します。
             </p>
           )}
         </div>
@@ -440,7 +443,7 @@ export default function WorldRanking() {
         {data && predictionMode !== 'none' && data.predicted_races.length === 0 && (
           <div className="wr-predicted-races-empty">
             {predictionMode === 'startlist'
-              ? '⚠️ スタートリストが登録された大会がありません。上記リストから「SLアップロード」してください。'
+              ? '⚠️ 予測対象として選択された大会がありません。上記リストから「予測に含める」をチェックしてください。'
               : '⚠️ 予測対象大会が見つかりませんでした（前年同一大会がDBに存在しない可能性があります）'}
           </div>
         )}
