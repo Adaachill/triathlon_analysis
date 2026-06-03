@@ -4,7 +4,6 @@ import os
 import tempfile
 import time
 from datetime import date as date_
-from io import BytesIO
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -20,7 +19,7 @@ _ALGOLIA_APP_ID = "GAVNABD4CQ"
 _ALGOLIA_API_KEY = "a3a9ddd1c59b3f5474c08dec7839c8fb"
 _ALGOLIA_INDEX = "tri_prod_events"
 _WT_EXPORT_BASE = "https://events.triathlon.org/api/export/download-event-results"
-_WT_STARTLIST_BASE = "https://events.triathlon.org/api/export/download-event-start-list"
+_WT_API_BASE = "https://events.triathlon.org/api"
 
 # event_categories キーワード → 優勝ポイント（長い順に評価して誤マッチを防ぐ）
 _POINTS_MAP = [
@@ -171,6 +170,97 @@ async def import_wt_event(
     return {"message": msg, **result}
 
 
+def _split_full_name(full: str) -> tuple[str, str]:
+    """'Jorge Luis Fonseca' → ('Jorge Luis', 'Fonseca')。最後のトークンを姓として扱う。"""
+    parts = (full or "").strip().split()
+    if len(parts) >= 2:
+        return " ".join(parts[:-1]), parts[-1]
+    if len(parts) == 1:
+        return parts[0], ""
+    return "", ""
+
+
+async def _fetch_wt_startlist_entries(wt_event_id: int) -> list[dict]:
+    """WT の JSON API から該当イベントの全 Para プログラム分のスタートリストを取得する。
+
+    1. GET /api/programs/{event_id} → プログラム一覧（prog_id, prog_name）を取得
+    2. prog_name が COMPETITION_PROGRAMS（PTWC/PTS2-5/PTVI Men/Women）に該当するものだけ採用
+    3. 各プログラムについて GET /api/startlist/{event_id}/{prog_id} を並列取得
+    4. wait_pos != null（ウェイトリスト）は除外し、athlete dict のリストにして返す
+    """
+    from app.routers.predict import COMPETITION_PROGRAMS
+
+    programs_url = f"{_WT_API_BASE}/programs/{wt_event_id}"
+    headers = {"User-Agent": "triathlon_analysis/1.0 (+https://github.com/Adaachill/triathlon_analysis)"}
+
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=headers) as client:
+        resp = await client.get(programs_url)
+        if not resp.is_success:
+            raise HTTPException(
+                502,
+                f"プログラム一覧取得失敗 (HTTP {resp.status_code}): {programs_url}",
+            )
+        try:
+            programs = resp.json()
+        except Exception as e:
+            raise HTTPException(502, f"プログラム一覧 JSON パース失敗: {e}")
+        if isinstance(programs, dict):
+            programs = programs.get("programs") or programs.get("data") or []
+        if not isinstance(programs, list):
+            programs = []
+
+        targets = [
+            p for p in programs
+            if (p.get("prog_name") or "").strip() in COMPETITION_PROGRAMS
+            and p.get("prog_id") is not None
+        ]
+        if not targets:
+            return []
+
+        async def fetch_one(prog: dict) -> tuple[dict, list]:
+            url = f"{_WT_API_BASE}/startlist/{wt_event_id}/{prog['prog_id']}"
+            r = await client.get(url)
+            if not r.is_success:
+                return prog, []
+            try:
+                body = r.json()
+            except Exception:
+                return prog, []
+            if isinstance(body, dict):
+                body = body.get("entries") or body.get("data") or []
+            return prog, body if isinstance(body, list) else []
+
+        results = await asyncio.gather(*(fetch_one(p) for p in targets))
+
+    athletes: list[dict] = []
+    for prog, entries in results:
+        pname = (prog.get("prog_name") or "").strip()
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            # ウェイトリスト (wait_pos が数値) は予測対象から除外
+            if e.get("wait_pos") is not None:
+                continue
+            aid = e.get("athlete_id")
+            if aid is None:
+                continue
+            first, last = _split_full_name(str(e.get("athlete_full_name") or ""))
+            start_num_raw = e.get("start_num")
+            try:
+                start_num = int(start_num_raw) if start_num_raw is not None else None
+            except (TypeError, ValueError):
+                start_num = None
+            athletes.append({
+                "athlete_id": str(aid),
+                "first_name": first,
+                "last_name": last,
+                "country": str(e.get("athlete_noc") or "").strip(),
+                "program_name": pname,
+                "start_number": start_num,
+            })
+    return athletes
+
+
 @router.post("/import-startlist/{wt_event_id}")
 async def import_wt_startlist(
     wt_event_id: int,
@@ -179,35 +269,19 @@ async def import_wt_startlist(
     win_points: int = Query(500, description="優勝ポイント（Race 新規作成時の初期値）"),
     session: Session = Depends(get_db),
 ):
-    """World Triathlon からスタートリスト Excel を自動取得し、Startlist テーブルに保存する。
+    """World Triathlon の JSON API からスタートリストを自動取得し、Startlist テーブルに保存する。
 
-    既存の `/predict/upload-startlist` の手動アップロードを置き換える自動取得版。
+    events.triathlon.org/api/programs と /api/startlist の 2 段リクエストで全カテゴリ分を集める。
     既に Startlist が登録済みの event でも、最新版で上書きする。
     """
-    from app.routers.predict import _parse_startlist
     from app.routers.world_ranking import invalidate_wr_cache
 
-    download_url = f"{_WT_STARTLIST_BASE}/{wt_event_id}"
-    await asyncio.sleep(0.3)
-
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        resp = await client.get(download_url)
-        if not resp.is_success:
-            raise HTTPException(
-                502,
-                f"スタートリスト取得失敗 (HTTP {resp.status_code}): {download_url}",
-            )
-        excel_bytes = resp.content
-
-    try:
-        startlist = _parse_startlist(BytesIO(excel_bytes))
-    except Exception as e:
-        raise HTTPException(422, f"スタートリスト解析エラー: {e}")
+    startlist = await _fetch_wt_startlist_entries(wt_event_id)
 
     if not startlist:
         raise HTTPException(
             422,
-            "競技カテゴリの選手が見つかりません（スタートリストが未公開の可能性があります）",
+            "競技カテゴリの選手が見つかりません（スタートリストが未公開、または対象 Para プログラムが存在しない可能性があります）",
         )
 
     event_id = str(wt_event_id)

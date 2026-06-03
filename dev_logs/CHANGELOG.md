@@ -6,8 +6,9 @@
 
 ### 変更内容
 - `app/routers/wt_import.py`:
-  - 定数 `_WT_STARTLIST_BASE = "https://events.triathlon.org/api/export/download-event-start-list"` を追加
-  - 新規エンドポイント `POST /admin/wt/import-startlist/{wt_event_id}` を実装。World Triathlon からスタートリスト Excel を自動ダウンロードし、`_parse_startlist` で解析後、対応する `Race` を upsert（無ければ Algolia の name/date を使って新規作成）、既存の `Startlist` レコードを全削除して再登録する。完了後に `invalidate_wr_cache()` を呼び出して世界ランクキャッシュを失効させる
+  - 定数 `_WT_API_BASE = "https://events.triathlon.org/api"` を追加
+  - 新規ヘルパ `_fetch_wt_startlist_entries(wt_event_id)` を実装。World Triathlon は xlsx ダウンロード URL を持たず、ページ側で SheetJS によりクライアント生成しているため、**JSON API 2 段（`/api/programs/{event_id}` でプログラム一覧 → 各プログラムごとに `/api/startlist/{event_id}/{prog_id}` を並列取得）** で全 Para プログラム分のエントリを集める方式に変更。`wait_pos` が非 null のものはウェイトリストとして除外、`athlete_full_name` は最後のトークンを姓として分割
+  - 新規エンドポイント `POST /admin/wt/import-startlist/{wt_event_id}` を実装。上記ヘルパで取得したエントリを使い、対応する `Race` を upsert（無ければ Algolia の name/date を使って新規作成）、既存の `Startlist` レコードを全削除して再登録する。完了後に `invalidate_wr_cache()` を呼び出して世界ランクキャッシュを失効させる
 - `app/routers/world_ranking.py`:
   - `/world-ranking` に `selected_event_ids`（カンマ区切り）クエリパラメータを追加
   - `_compute_rankings` に `selected_event_ids: set[str] | None` 引数を追加し、未来レースの選別ロジックで「指定された event_id のみを `future_race_ids` に含める」フィルタを適用（`None` の場合は従来通り全未来大会対象）
@@ -26,20 +27,23 @@
   - 旧 `.wr-race-name-input` / `.wr-sl-upload-btn` / `.wr-upload-success-badge` を撤去し、新しい `.wr-event-predict-check`（チェック済みは緑系、未チェックは青系）スタイルを追加
 
 ### 変更意図・背景
-- これまで世界ランク試算でスタートリスト予測を使うには、ユーザーが WT サイトから手動で xlsx をダウンロード → アプリ側へアップロードする 2 ステップが必要だった。結果インポート（`download-event-results`）は自動化されているのに、スタートリストだけ手作業なのは UX 上の歪みだったため、同じ `events.triathlon.org/api/export/download-event-start-list/{id}` パターンを使って自動化した
+- これまで世界ランク試算でスタートリスト予測を使うには、ユーザーが WT サイトから手動で xlsx をダウンロード → アプリ側へアップロードする 2 ステップが必要だった。結果インポート（`download-event-results`）は自動化されているのに、スタートリストだけ手作業なのは UX 上の歪みだったため、events.triathlon.org の内部 JSON API（プログラム一覧＋スタートリスト）を直接叩いて自動化した
 - 「期間内のどの大会を予測に含めるか」を選択する手段が無く、startlist モードでは登録済み全ての未来大会が常に予測対象になっていた。チェックボックスでユーザーが「この大会だけ予測したい」を選べるようにし、シミュレーションの自由度を上げる
 - 削除した `wr-race-name-input` の元々の意図: Race 行が DB に存在しない未来 event を upload-startlist 経由で初登録するとき、`Race.name` を自由に書ける逃げ道として用意されていた。自動取得では Algolia 由来の正式名称（`ev.name`）が常に使えるので、ユーザー入力で上書きする必然性が無くなり、不要 UI として削除
 
 ### 技術的決定事項
-- WT のスタートリスト URL は結果ダウンロード（`download-event-results/{id}`）と同じ命名規則に揃えた `download-event-start-list/{id}` を採用。レスポンスは結果 xlsx と同じ形式なので、既存の `_parse_startlist` をそのまま再利用できる
+- 当初は結果ダウンロードと同じ命名で `download-event-start-list/{id}` という xlsx エンドポイントを推測実装したが、実機テストで pandas が「Excel file format cannot be determined」を返し失敗。調査の結果、WT のスタートリストページは **クライアント JS（SheetJS）でその場で xlsx を生成しており、xlsx ダウンロード URL 自体が存在しない**ことが判明。`events.triathlon.org/api/programs/{event_id}` と `events.triathlon.org/api/startlist/{event_id}/{prog_id}` の 2 段 JSON API に切り替えた
+- プログラム単位の API を全 Para プログラム分 `asyncio.gather` で並列発火し、12 カテゴリ程度なら 1 リクエストとほぼ同等のレイテンシで終わる構成にした
+- ウェイトリスト（`wait_pos != null`）は実際の出走確度が低いので予測には含めない方針
 - 既存の `/predict/upload-startlist`（手動アップロード）はフォールバック手段としてバックエンドに残置。CLAUDE.md の「手動アップロードはフォールバックに格下げ」方針と整合
 - バックエンドのフィルタは `selected_event_ids is None ? 全未来大会 : 指定セットのみ` の三項分岐にし、後方互換を保ちながら新しい挙動を opt-in できる形にした。フロントは startlist モード時のみ配列（空配列含む）を送る
 - キャッシュキーに `selected_event_ids` 文字列を含めることで「選択違いの結果が混ざる」事故を防ぐ
 
 ### 残課題・次のステップ
-- WT がスタートリスト URL のパス命名を変更した場合に備え、取得失敗時のエラーメッセージを充実させる（HTTP 404 と HTTP 5xx の切り分けなど）
+- WT の内部 JSON API はドキュメント化されていないため、フィールド名変更（`prog_id` / `athlete_full_name` 等）で壊れるリスクあり。将来的には公式の developers.triathlon.org API（要 API キー）へ寄せる検討
 - 取得中の進捗を複数大会まとめてかけられる UI（一括「全選択→自動取得」ボタン）の検討
 - スタートリスト取得が失敗した event は checkbox が ON にならないが、再試行ボタンを行内に出すと UX が良くなる
+- `athlete_full_name` の分割は「最後のトークン = 姓」という Western 名前前提で、ハイフン姓（"Van Riel"）や多語姓（"De La Cruz"）は崩れる可能性あり。表示上は許容範囲だが、必要なら姓判定ロジック強化
 
 ## 2026-05-15: モダンスマホUI（ボトムタブ・ダークモード・glassmorphism）
 **コミット:** `(本PR)`
