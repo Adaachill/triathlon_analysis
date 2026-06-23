@@ -1,5 +1,47 @@
 # 開発履歴
 
+## 2026-06-23: 大会の優勝ポイントが全部500になっていた不具合の修正
+**コミット:** `(本PR)`
+**ブランチ:** claude/fix-race-win-points-Q4r7
+
+### 変更内容
+- `app/routers/predict.py`:
+  - `/predict/upload-startlist` に `win_points` クエリパラメータを追加
+  - Race 新規作成時、指定があればその値を使用（未指定なら従来通り500）
+  - 既存 Race に対しても `win_points` が指定されれば上書き
+- `app/routers/wt_import.py`:
+  - `/admin/wt/import-startlist/{wt_event_id}` の `win_points` を `int | None` に変更し、明示指定時のみ既存 Race の `points` を上書き
+  - 新規エンドポイント **POST `/admin/wt/recompute-race-points`** を追加。DB に登録済みの Race を Algolia の `event_categories` から `_detect_points` で再判定し、優勝ポイントを更新する。`only_default_500=true`（デフォルト）でデフォルト値 500 の Race だけを対象にする。`dry_run=true` で確認のみ
+- `frontend/src/api.ts`:
+  - 新規ヘルパ `detectWinPoints(event_categories)` を追加。バックエンド `_POINTS_MAP` と同じキーワード→ポイント表
+  - `api.uploadStartlist` に `winPoints` 引数を追加
+  - 新規 `api.recomputeRacePoints(dryRun, onlyDefault500)` を追加
+- `frontend/src/pages/WorldRanking.tsx`:
+  - SL アップロード時に `detectWinPoints(ev.event_categories)` で導出した値を `winPoints` として送信
+  - 期間内大会リストに「優勝〇〇pt」表示を追加（カテゴリから導出できない場合は「優勝pt不明」）
+- `frontend/src/pages/WorldRanking.css`:
+  - `.wr-event-row-pts` を新規追加
+- `frontend/src/pages/WtImport.tsx`:
+  - 「🔧 メンテナンス：既存レースの優勝ポイントを再計算」セクションを追加。ドライラン／実行ボタンで `recomputeRacePoints` API を呼び出す
+- `frontend/src/pages/WtImport.css`:
+  - `.wti-maintenance` 系スタイルを追加
+
+### 変更意図・背景
+WorldRanking 画面からの手動 SL アップロード（PR #65 で復活）と、`/admin/wt/import-startlist` 経由の SL 自動取得（PR #63/#64）はいずれも、Race を新規作成する際に **優勝ポイントを 500 にハードコード** していた。その結果、上記経路で登録された Race の優勝ポイントは大会の格付け（World Championships=700pt, World Para Series=550pt 等）に関わらず全部 500 になり、世界ランキング試算のポイント計算が大幅にずれていた。
+
+この PR では：
+1. **新規アップロード時の修正**：フロントが Algolia の `event_categories` から自動判定したポイントをバックエンドに渡し、Race の `points` に反映する
+2. **既存 Race の修正**：`/admin/wt/recompute-race-points` で一括再計算できるようにし、WtImport 画面の「メンテナンス」セクションから実行できるようにする
+
+### 技術的決定事項
+- フロントの `detectWinPoints` とバックエンドの `_detect_points` を別々に実装：両側に重複しているが、フロントは UI 表示・送信用、バックエンドはバックフィル用と利用文脈が異なる。同期は `_POINTS_MAP` のキーワード・値表をコメントで明示する運用とした。
+- 既存 Race のバックフィルは `only_default_500=true` をデフォルトにし、ユーザーが手動で正しいポイントに修正済みの Race を誤って上書きしないようにした。
+- `dry_run` オプションを設けることで、件数だけ確認してから実行できるようにした。
+
+### 残課題・次のステップ
+- 予測結果（順位など）をアップロード後に確認できる UI（別 PR で対応予定）
+- `_detect_points` / `detectWinPoints` のキーワード表が将来 WT 側で変わった場合、両方を更新する必要がある（同期スクリプトを検討してもよい）
+
 ## 2026-06-23: 世界ランク試算のスタートリストを手動アップロード方式に戻す
 **コミット:** `(本PR)`
 **ブランチ:** claude/restore-manual-startlist-K9p2

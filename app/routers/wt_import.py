@@ -266,7 +266,10 @@ async def import_wt_startlist(
     wt_event_id: int,
     race_name: str = Query(..., description="大会名（Algolia の name）"),
     race_date: str = Query(..., description="開催日 YYYY-MM-DD"),
-    win_points: int = Query(500, description="優勝ポイント（Race 新規作成時の初期値）"),
+    win_points: int | None = Query(
+        None,
+        description="優勝ポイント。新規作成時は必須相当（未指定なら500）、既存Raceがあれば指定時に上書きする",
+    ),
     session: Session = Depends(get_db),
 ):
     """World Triathlon の JSON API からスタートリストを自動取得し、Startlist テーブルに保存する。
@@ -294,7 +297,7 @@ async def import_wt_startlist(
         race = Race(
             event_id=event_id,
             date=parsed_date,
-            points=win_points,
+            points=win_points if win_points is not None else 500,
             name=race_name,
         )
         session.add(race)
@@ -307,6 +310,8 @@ async def import_wt_startlist(
                 race.date = date_.fromisoformat(race_date)
             except ValueError:
                 pass
+        if win_points is not None and race.points != win_points:
+            race.points = win_points
 
     for old in session.exec(
         select(Startlist).where(Startlist.event_id == event_id)
@@ -334,4 +339,109 @@ async def import_wt_startlist(
         "event_id": event_id,
         "race_id": race.id,
         "entries": len(startlist),
+    }
+
+
+@router.post("/recompute-race-points")
+async def recompute_race_points(
+    dry_run: bool = Query(False, description="Trueなら計算結果だけ返してDBは更新しない"),
+    only_default_500: bool = Query(
+        True,
+        description="Trueなら既存の points が 500（デフォルト値）の Race だけ対象にする",
+    ),
+    session: Session = Depends(get_db),
+):
+    """
+    DB に登録済みの Race について、Algolia から event_categories を取得し
+    `_detect_points` で導出した優勝ポイントに更新する。
+
+    手動アップロード時に `points=500` で作成された Race を後追いで正しいポイントに揃える
+    バックフィル用エンドポイント。`only_default_500=True`（デフォルト）の場合、
+    現在の points が 500 の Race だけが対象になるため、すでに手動で正しいポイントを
+    入力済みの Race は影響を受けない。
+    """
+    from app.routers.world_ranking import invalidate_wr_cache
+
+    races = session.exec(select(Race)).all()
+    target_races = [
+        r for r in races
+        if r.event_id is not None
+        and (not only_default_500 or r.points == 500)
+    ]
+    if not target_races:
+        return {"message": "対象 Race がありません", "updated": [], "skipped": []}
+
+    event_ids = [r.event_id for r in target_races]
+
+    algolia_url = (
+        f"https://{_ALGOLIA_APP_ID.lower()}-dsn.algolia.net/1/indexes/*/queries"
+        f"?x-algolia-api-key={_ALGOLIA_API_KEY}&x-algolia-application-id={_ALGOLIA_APP_ID}"
+    )
+    body = {
+        "requests": [{
+            "indexName": _ALGOLIA_INDEX,
+            "query": "",
+            "page": 0,
+            "hitsPerPage": 1,
+            "facetFilters": [[f"id:{eid}"]],
+        } for eid in event_ids]
+    }
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.post(algolia_url, json=body)
+        if not resp.is_success:
+            raise HTTPException(502, f"Algolia error: {resp.status_code}")
+        data = resp.json()
+
+    results = data.get("results", [])
+    cats_by_event_id: dict[str, list[str]] = {}
+    for eid, q_result in zip(event_ids, results):
+        hits = q_result.get("hits", [])
+        if hits:
+            cats_by_event_id[eid] = hits[0].get("event_categories", []) or []
+
+    updated: list[dict] = []
+    skipped: list[dict] = []
+    for race in target_races:
+        cats = cats_by_event_id.get(race.event_id)
+        if cats is None:
+            skipped.append({
+                "race_id": race.id,
+                "event_id": race.event_id,
+                "name": race.name,
+                "reason": "Algolia に見つからない",
+            })
+            continue
+        new_points = _detect_points(cats)
+        if new_points is None:
+            skipped.append({
+                "race_id": race.id,
+                "event_id": race.event_id,
+                "name": race.name,
+                "event_categories": cats,
+                "reason": "カテゴリからポイントを判定できない",
+            })
+            continue
+        if new_points == race.points:
+            continue
+        updated.append({
+            "race_id": race.id,
+            "event_id": race.event_id,
+            "name": race.name,
+            "event_categories": cats,
+            "old_points": race.points,
+            "new_points": new_points,
+        })
+        if not dry_run:
+            race.points = new_points
+
+    if not dry_run and updated:
+        session.commit()
+        invalidate_wr_cache()
+        from app.services.als_optimizer import invalidate_cache
+        invalidate_cache()
+
+    return {
+        "message": f"{'(dry-run) ' if dry_run else ''}{len(updated)} 件更新、{len(skipped)} 件スキップ",
+        "updated": updated,
+        "skipped": skipped,
     }

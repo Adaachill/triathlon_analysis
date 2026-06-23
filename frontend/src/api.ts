@@ -328,6 +328,24 @@ export interface WorldRankingResponse {
   baseline_rankings: WorldRankingEntry[] | null;
 }
 
+// WT event_categories から優勝ポイントを判定する（バックエンドの _POINTS_MAP と同期）
+const WIN_POINTS_MAP: Array<[string, number]> = [
+  ['world championships', 700],
+  ['continental championships', 500],
+  ['world para series', 550],
+  ['world para cup', 450],
+  ['continental para cup', 350],
+]
+
+export function detectWinPoints(eventCategories: string[] | undefined | null): number | null {
+  if (!eventCategories || eventCategories.length === 0) return null
+  const joined = eventCategories.join(' | ').toLowerCase()
+  for (const [kw, pts] of WIN_POINTS_MAP) {
+    if (joined.includes(kw)) return pts
+  }
+  return null
+}
+
 // World Triathlon Algolia search API (public search-only key)
 const WT_ALGOLIA_APP_ID = 'GAVNABD4CQ';
 const WT_ALGOLIA_API_KEY = 'a3a9ddd1c59b3f5474c08dec7839c8fb';
@@ -488,18 +506,47 @@ export const api = {
     if (minAthleteRaces != null && minAthleteRaces > 1) params['min_athlete_races'] = String(minAthleteRaces);
     return fetchApi<EvalResult>('/admin/evaluate_difficulty', Object.keys(params).length ? params : undefined);
   },
-  uploadStartlist: (file: File, eventId?: string, eventDate?: string, raceName?: string) => {
+  uploadStartlist: (
+    file: File,
+    eventId?: string,
+    eventDate?: string,
+    raceName?: string,
+    winPoints?: number,
+  ) => {
     const form = new FormData();
     form.append('file', file);
     const params = new URLSearchParams();
     if (eventId) params.set('event_id', eventId);
     if (eventDate) params.set('event_date', eventDate);
     if (raceName) params.set('race_name', raceName);
+    if (winPoints != null) params.set('win_points', String(winPoints));
     const path = params.toString()
       ? `/predict/upload-startlist?${params.toString()}`
       : '/predict/upload-startlist';
     return uploadApi<PredictResponse>(path, form);
   },
+  recomputeRacePoints: (dryRun = false, onlyDefault500 = true) =>
+    postQueryApi<{
+      message: string;
+      updated: Array<{
+        race_id: number;
+        event_id: string;
+        name: string | null;
+        event_categories: string[];
+        old_points: number | null;
+        new_points: number;
+      }>;
+      skipped: Array<{
+        race_id: number;
+        event_id: string;
+        name: string | null;
+        event_categories?: string[];
+        reason: string;
+      }>;
+    }>('/admin/wt/recompute-race-points', {
+      dry_run: String(dryRun),
+      only_default_500: String(onlyDefault500),
+    }),
   getWorldRanking: (
     programName: string,
     asOfDate: string,
