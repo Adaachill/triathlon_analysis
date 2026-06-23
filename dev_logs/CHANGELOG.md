@@ -1,5 +1,34 @@
 # 開発履歴
 
+## 2026-06-23: 世界ランク試算のスタートリストを手動アップロード方式に戻す
+**コミット:** `(本PR)`
+**ブランチ:** claude/restore-manual-startlist-K9p2
+
+### 変更内容
+- `frontend/src/pages/WorldRanking.tsx`:
+  - 「予測に含める」チェックボックスによる WT 自動取得 UI を撤去
+  - 期間内大会リストに、大会名入力欄＋「📂 SLアップロード」ボタンを復活（PR #63 以前の挙動に戻す）
+  - state を `selectedEventIds` / `importedEventIds` / `importingEventId` / `importErrors` から `uploadingEventId` / `uploadError` / `uploadedEventIds` / `raceNameInputs` に変更
+  - スタートリスト予測モードのラジオラベルを「スタートリストで予測（World Triathlon から自動取得）」→「スタートリスト（アップロード済み）で予測」へ
+  - 注記・空状態メッセージを手動アップロード向け文言に戻す
+  - `getWorldRanking` に `selected_event_ids` を渡さなくなり、アップロード済みの全 startlist が予測対象になる（バックエンドの挙動と整合）
+- `frontend/src/pages/WorldRanking.css`:
+  - `.wr-event-predict-check` 系のチェックボックス用スタイルを削除
+  - `.wr-race-name-input` / `.wr-sl-upload-btn` / `.wr-upload-success-badge` を復活
+
+### 変更意図・背景
+WT の内部 JSON API 経由でのスタートリスト自動取得（PR #63・#64）が実運用で安定して動作しておらず、ユーザーが予測機能を使えない状態になっていた。原因の特定・修正には時間がかかるため、まずは確実に動作する「手動 xlsx アップロード」方式に UI を戻し、ユーザーがすぐにスタートリスト予測を試せる状態を回復する。
+
+バックエンドの `/admin/wt/import-startlist/{wt_event_id}` エンドポイント自体は残置（他経路から呼び出される可能性、および将来の再有効化のため）。
+
+### 技術的決定事項
+- バックエンドの `/world-ranking` は `selected_event_ids` 未指定時に「全 Startlist を予測対象に含める」既存挙動を維持しているため、フロント側からこのクエリパラメータを送らないだけで手動アップロード方式が成立する。バックエンドコード変更は不要。
+- 自動取得用の `importWtStartlist` API クライアント関数も `api.ts` に残置（バックエンド側の修正後に再利用するため）。
+
+### 残課題・次のステップ
+- WT 内部 JSON API のスタートリスト自動取得が落ちている根本原因を別途調査し、安定して動作するようになったら自動取得 UI を再導入する。
+- 自動取得が復活するまでは、`/admin/wt-import` の「📥 データ取得」ページでスタートリストを取得することはできない（あのページは現在も結果インポート用）。
+
 ## 2026-06-03: 世界ランク試算でスタートリストを自動取得＋予測対象大会のチェックボックス選択
 **コミット:** `(本PR)`
 **ブランチ:** claude/elegant-bohr-M6I0B
