@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { api, getUpcomingEvents, detectWinPoints } from '../api'
-import type { WorldRankingEntry, WorldRankingRace, WorldRankingPredictedRace, AlgoliaEvent, PredictionMode } from '../api'
+import { api, getUpcomingEvents, detectWinPoints, formatTime } from '../api'
+import type { WorldRankingEntry, WorldRankingRace, WorldRankingPredictedRace, AlgoliaEvent, PredictionMode, PredictResponse, PredictAthlete } from '../api'
 import './pages.css'
 import './WorldRanking.css'
 
@@ -126,6 +126,11 @@ export default function WorldRanking() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadTargetEventId = useRef<string | null>(null)
 
+  // event_id → 直近アップロード時の予測結果（順位など）
+  const [predictionsByEventId, setPredictionsByEventId] = useState<Record<number, PredictResponse>>({})
+  // 予測結果を展開表示している event_id
+  const [expandedPredictionEventIds, setExpandedPredictionEventIds] = useState<Set<number>>(new Set())
+
   useEffect(() => {
     api.getPrograms().then((r) => {
       setPrograms(r.programs)
@@ -201,8 +206,10 @@ export default function WorldRanking() {
     const targetName = targetInfo.name || undefined
     const targetWinPoints: number | undefined = targetInfo.win_points ?? undefined
     try {
-      await api.uploadStartlist(file, targetId, targetDate, targetName, targetWinPoints)
+      const res = await api.uploadStartlist(file, targetId, targetDate, targetName, targetWinPoints)
       setUploadedEventIds((prev) => new Set(prev).add(Number(targetId)))
+      setPredictionsByEventId((prev) => ({ ...prev, [Number(targetId)]: res }))
+      setExpandedPredictionEventIds((prev) => new Set(prev).add(Number(targetId)))
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'アップロードに失敗しました')
     } finally {
@@ -341,37 +348,62 @@ export default function WorldRanking() {
             <div className="wr-events-in-range-list">
               {eventsInRange.map((ev) => {
                 const detectedPts = detectWinPoints(ev.event_categories)
+                const prediction = predictionsByEventId[ev.id]
+                const isPredictionOpen = expandedPredictionEventIds.has(ev.id)
                 return (
-                <div key={ev.id} className={`wr-event-row ${ev.startlist_available ? 'wr-event-startlist' : 'wr-event-no-startlist'}`}>
-                  <span className={`wr-event-sl-badge ${ev.startlist_available ? 'wr-badge-available' : 'wr-badge-unavailable'}`}>
-                    {ev.startlist_available ? 'SL公開済' : 'SL未公開'}
-                  </span>
-                  <span className="wr-event-row-name">{ev.name}</span>
-                  <span className="wr-event-row-date">{ev.start_date}</span>
-                  <span className="wr-event-row-pts" title={ev.event_categories.join(' / ')}>
-                    {detectedPts != null ? `優勝${detectedPts}pt` : '優勝pt不明'}
-                  </span>
-                  {uploadedEventIds.has(ev.id) ? (
-                    <span className="wr-upload-success-badge">✓ 登録済</span>
-                  ) : (
-                    <>
-                      <input
-                        type="text"
-                        className="wr-race-name-input"
-                        value={raceNameInputs[ev.id] ?? ev.name ?? ''}
-                        onChange={(e) => setRaceNameInputs((prev) => ({ ...prev, [ev.id]: e.target.value }))}
-                        placeholder="大会名（例: 2026 Para Series Yokohama）"
-                        disabled={uploadingEventId !== null}
-                      />
-                      <button
-                        type="button"
-                        className="wr-sl-upload-btn"
-                        onClick={() => handleUploadClick(ev)}
-                        disabled={uploadingEventId !== null}
-                      >
-                        {uploadingEventId === ev.id ? '処理中...' : '📂 SLアップロード'}
-                      </button>
-                    </>
+                <div key={ev.id} className={`wr-event-row-wrap ${ev.startlist_available ? 'wr-event-startlist' : 'wr-event-no-startlist'}`}>
+                  <div className="wr-event-row">
+                    <span className={`wr-event-sl-badge ${ev.startlist_available ? 'wr-badge-available' : 'wr-badge-unavailable'}`}>
+                      {ev.startlist_available ? 'SL公開済' : 'SL未公開'}
+                    </span>
+                    <span className="wr-event-row-name">{ev.name}</span>
+                    <span className="wr-event-row-date">{ev.start_date}</span>
+                    <span className="wr-event-row-pts" title={ev.event_categories.join(' / ')}>
+                      {detectedPts != null ? `優勝${detectedPts}pt` : '優勝pt不明'}
+                    </span>
+                    {uploadedEventIds.has(ev.id) ? (
+                      <>
+                        <span className="wr-upload-success-badge">✓ 登録済</span>
+                        {prediction && (
+                          <button
+                            type="button"
+                            className="wr-show-prediction-btn"
+                            onClick={() =>
+                              setExpandedPredictionEventIds((prev) => {
+                                const next = new Set(prev)
+                                if (next.has(ev.id)) next.delete(ev.id)
+                                else next.add(ev.id)
+                                return next
+                              })
+                            }
+                          >
+                            {isPredictionOpen ? '▼' : '▶'} 🔮 予測結果（{Object.keys(prediction.categories).length}カテゴリ）
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          type="text"
+                          className="wr-race-name-input"
+                          value={raceNameInputs[ev.id] ?? ev.name ?? ''}
+                          onChange={(e) => setRaceNameInputs((prev) => ({ ...prev, [ev.id]: e.target.value }))}
+                          placeholder="大会名（例: 2026 Para Series Yokohama）"
+                          disabled={uploadingEventId !== null}
+                        />
+                        <button
+                          type="button"
+                          className="wr-sl-upload-btn"
+                          onClick={() => handleUploadClick(ev)}
+                          disabled={uploadingEventId !== null}
+                        >
+                          {uploadingEventId === ev.id ? '処理中...' : '📂 SLアップロード'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {prediction && isPredictionOpen && (
+                    <PredictionPreview prediction={prediction} />
                   )}
                 </div>
                 )
@@ -614,6 +646,93 @@ function RaceDetailCol({
           )
         })
       )}
+    </div>
+  )
+}
+
+const PREDICT_PROGRAM_ORDER = [
+  'PTWC Men', 'PTWC Women',
+  'PTS2 Men', 'PTS2 Women',
+  'PTS3 Men', 'PTS3 Women',
+  'PTS4 Men', 'PTS4 Women',
+  'PTS5 Men', 'PTS5 Women',
+  'PTVI Men', 'PTVI Women',
+]
+
+function PredictionPreview({ prediction }: { prediction: PredictResponse }) {
+  const categoryNames = Object.keys(prediction.categories)
+  const orderedCategories = [
+    ...PREDICT_PROGRAM_ORDER.filter((p) => categoryNames.includes(p)),
+    ...categoryNames.filter((p) => !PREDICT_PROGRAM_ORDER.includes(p)),
+  ]
+  const [activeCategory, setActiveCategory] = useState<string>(orderedCategories[0] ?? '')
+
+  if (orderedCategories.length === 0) {
+    return <div className="wr-prediction-empty">予測対象の選手が見つかりませんでした。</div>
+  }
+
+  const athletes = (prediction.categories[activeCategory] ?? [])
+    .slice()
+    .sort((a, b) => {
+      const ra = a.rank_avg ?? Number.POSITIVE_INFINITY
+      const rb = b.rank_avg ?? Number.POSITIVE_INFINITY
+      return ra - rb
+    })
+
+  return (
+    <div className="wr-prediction-preview">
+      <div className="wr-prediction-tabs">
+        {orderedCategories.map((cat) => {
+          const count = prediction.categories[cat]?.length ?? 0
+          return (
+            <button
+              key={cat}
+              type="button"
+              className={`wr-prediction-tab ${activeCategory === cat ? 'active' : ''}`}
+              onClick={() => setActiveCategory(cat)}
+            >
+              {cat}（{count}）
+            </button>
+          )
+        })}
+      </div>
+      <div className="table-wrap">
+        <table className="data-table wr-prediction-table">
+          <thead>
+            <tr>
+              <th>予測順位</th>
+              <th>選手名</th>
+              <th>国</th>
+              <th>強さ</th>
+              <th>予想タイム</th>
+              <th>履歴</th>
+            </tr>
+          </thead>
+          <tbody>
+            {athletes.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                  該当選手なし
+                </td>
+              </tr>
+            )}
+            {athletes.map((a: PredictAthlete) => (
+              <tr key={a.athlete_id} className={!a.has_history ? 'wr-prediction-no-history' : ''}>
+                <td className="rank">{a.rank_avg ?? '—'}</td>
+                <td>
+                  <Link to={`/athletes/${a.athlete_id}?program=${encodeURIComponent(a.program_name)}`}>
+                    {`${a.first_name} ${a.last_name}`.trim()}
+                  </Link>
+                </td>
+                <td>{a.country}</td>
+                <td className="mono">{a.strength != null ? a.strength.toFixed(1) : '—'}</td>
+                <td className="mono">{formatTime(a.pred_avg.total_sec)}</td>
+                <td>{a.has_history ? '✓' : '初参戦'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

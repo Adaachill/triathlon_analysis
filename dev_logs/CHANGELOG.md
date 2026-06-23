@@ -1,5 +1,30 @@
 # 開発履歴
 
+## 2026-06-23: 世界ランク試算でスタートリストアップロード後に予測結果を表示
+**コミット:** `(本PR)`
+**ブランチ:** claude/show-predict-results-Wj8m
+
+### 変更内容
+- `frontend/src/pages/WorldRanking.tsx`:
+  - SL アップロード成功時に返ってきた `PredictResponse` を `predictionsByEventId` で保持
+  - アップロード済みの大会行に「▶ 🔮 予測結果（〇カテゴリ）」トグルボタンを追加
+  - 展開時に `<PredictionPreview>` でカテゴリ別タブ＋予測順位テーブルを表示。順位 / 選手名（詳細ページへリンク） / 国 / 強さ / 予想タイム / 履歴有無
+  - アップロード直後は自動展開（すぐ結果確認できる）
+- `frontend/src/pages/WorldRanking.css`:
+  - 予測結果用スタイル（`.wr-event-row-wrap` / `.wr-show-prediction-btn` / `.wr-prediction-preview` / `.wr-prediction-tabs` / `.wr-prediction-tab` / `.wr-prediction-table` / `.wr-prediction-no-history` / `.wr-prediction-empty`）を追加
+
+### 変更意図・背景
+これまで WorldRanking 画面からスタートリストをアップロードすると、DB には登録されるが予測結果（PredictResponse）は破棄されていた。確認には `/predict` 画面で同じファイルを再アップロードする必要があり UX が悪かった。同じ画面で世界ランキング試算と予測順位の両方を確認できるようにする。
+
+### 技術的決定事項
+- 予測結果は state のみで保持（リロードで消える）。再計算用エンドポイントを設けるのは過剰なので避けた
+- `<PredictionPreview>` は WorldRanking 内のローカルコンポーネント。`/predict` の BumpChart 等は持ち込まず、テーブル表示に絞った
+- カテゴリ並び順は `PREDICT_PROGRAM_ORDER`（PTWC → PTS2-5 → PTVI、各 Men/Women）で固定し `/predict` と揃えた
+
+### 残課題・次のステップ
+- リロード保持が必要なら `/predict/by-race/{race_id}` を追加して再計算
+- 詳細可視化（BumpChart 等）への導線
+
 ## 2026-06-23: 大会の優勝ポイントが全部500になっていた不具合の修正
 **コミット:** `(本PR)`
 **ブランチ:** claude/fix-race-win-points-Q4r7
@@ -39,7 +64,6 @@ WorldRanking 画面からの手動 SL アップロード（PR #65 で復活）�
 - `dry_run` オプションを設けることで、件数だけ確認してから実行できるようにした。
 
 ### 残課題・次のステップ
-- 予測結果（順位など）をアップロード後に確認できる UI（別 PR で対応予定）
 - `_detect_points` / `detectWinPoints` のキーワード表が将来 WT 側で変わった場合、両方を更新する必要がある（同期スクリプトを検討してもよい）
 
 ## 2026-06-23: 世界ランク試算のスタートリストを手動アップロード方式に戻す
