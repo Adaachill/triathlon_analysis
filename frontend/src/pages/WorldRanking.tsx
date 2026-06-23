@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { api, getUpcomingEvents } from '../api'
+import { api, getUpcomingEvents, detectWinPoints } from '../api'
 import type { WorldRankingEntry, WorldRankingRace, WorldRankingPredictedRace, AlgoliaEvent, PredictionMode } from '../api'
 import './pages.css'
 import './WorldRanking.css'
@@ -177,7 +177,13 @@ export default function WorldRanking() {
 
   const handleUploadClick = (ev: AlgoliaEvent) => {
     const raceName = raceNameInputs[ev.id] ?? ev.name ?? ''
-    uploadTargetEventId.current = JSON.stringify({ id: ev.id, date: ev.start_date, name: raceName })
+    const winPoints = detectWinPoints(ev.event_categories)
+    uploadTargetEventId.current = JSON.stringify({
+      id: ev.id,
+      date: ev.start_date,
+      name: raceName,
+      win_points: winPoints,
+    })
     setUploadingEventId(ev.id)
     setUploadError(null)
     fileInputRef.current?.click()
@@ -193,8 +199,9 @@ export default function WorldRanking() {
     const targetId = String(targetInfo.id)
     const targetDate = targetInfo.date
     const targetName = targetInfo.name || undefined
+    const targetWinPoints: number | undefined = targetInfo.win_points ?? undefined
     try {
-      await api.uploadStartlist(file, targetId, targetDate, targetName)
+      await api.uploadStartlist(file, targetId, targetDate, targetName, targetWinPoints)
       setUploadedEventIds((prev) => new Set(prev).add(Number(targetId)))
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'アップロードに失敗しました')
@@ -332,13 +339,18 @@ export default function WorldRanking() {
               onChange={handleFileChange}
             />
             <div className="wr-events-in-range-list">
-              {eventsInRange.map((ev) => (
+              {eventsInRange.map((ev) => {
+                const detectedPts = detectWinPoints(ev.event_categories)
+                return (
                 <div key={ev.id} className={`wr-event-row ${ev.startlist_available ? 'wr-event-startlist' : 'wr-event-no-startlist'}`}>
                   <span className={`wr-event-sl-badge ${ev.startlist_available ? 'wr-badge-available' : 'wr-badge-unavailable'}`}>
                     {ev.startlist_available ? 'SL公開済' : 'SL未公開'}
                   </span>
                   <span className="wr-event-row-name">{ev.name}</span>
                   <span className="wr-event-row-date">{ev.start_date}</span>
+                  <span className="wr-event-row-pts" title={ev.event_categories.join(' / ')}>
+                    {detectedPts != null ? `優勝${detectedPts}pt` : '優勝pt不明'}
+                  </span>
                   {uploadedEventIds.has(ev.id) ? (
                     <span className="wr-upload-success-badge">✓ 登録済</span>
                   ) : (
@@ -362,7 +374,8 @@ export default function WorldRanking() {
                     </>
                   )}
                 </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         )}

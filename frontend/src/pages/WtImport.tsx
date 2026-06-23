@@ -43,6 +43,32 @@ export default function WtImport() {
   // 編集可能な優勝ポイント id -> number
   const [editedPoints, setEditedPoints] = useState<Record<number, number>>({})
 
+  // 既存 Race の優勝ポイント再計算
+  const [recomputing, setRecomputing] = useState(false)
+  const [recomputeResult, setRecomputeResult] = useState<
+    { updated: number; skipped: number; dryRun: boolean } | null
+  >(null)
+  const [recomputeError, setRecomputeError] = useState<string | null>(null)
+
+  async function handleRecomputePoints(dryRun: boolean) {
+    if (recomputing) return
+    setRecomputing(true)
+    setRecomputeError(null)
+    setRecomputeResult(null)
+    try {
+      const res = await api.recomputeRacePoints(dryRun, true)
+      setRecomputeResult({
+        updated: res.updated.length,
+        skipped: res.skipped.length,
+        dryRun,
+      })
+    } catch (err) {
+      setRecomputeError(err instanceof Error ? err.message : '再計算に失敗しました')
+    } finally {
+      setRecomputing(false)
+    }
+  }
+
   function getPoints(ev: AlgoliaEvent): number {
     return editedPoints[ev.id] ?? detectPoints(ev.event_categories) ?? 0
   }
@@ -283,6 +309,39 @@ export default function WtImport() {
       {!loading && hasFetched && events.length === 0 && !fetchError && (
         <p className="wti-empty">大会が見つかりませんでした。</p>
       )}
+
+      <div className="wti-maintenance">
+        <h3 className="wti-maintenance-title">🔧 メンテナンス：既存レースの優勝ポイントを再計算</h3>
+        <p className="wti-maintenance-desc">
+          手動アップロード（スタートリスト経由など）でデフォルト値 <strong>500pt</strong> のまま登録された Race を、
+          Algolia の <code>event_categories</code> から正しい優勝ポイントに修正します（500pt 以外の Race は対象外）。
+        </p>
+        <div className="wti-maintenance-actions">
+          <button
+            type="button"
+            className="submit-btn"
+            onClick={() => handleRecomputePoints(true)}
+            disabled={recomputing}
+          >
+            {recomputing ? '実行中...' : 'ドライラン（更新せず件数確認）'}
+          </button>
+          <button
+            type="button"
+            className="submit-btn wti-bulk-btn"
+            onClick={() => handleRecomputePoints(false)}
+            disabled={recomputing}
+          >
+            {recomputing ? '実行中...' : '実行（DB更新）'}
+          </button>
+        </div>
+        {recomputeError && <div className="upload-error">{recomputeError}</div>}
+        {recomputeResult && (
+          <div className="upload-success">
+            {recomputeResult.dryRun ? '（ドライラン）' : ''}
+            {recomputeResult.updated} 件更新、{recomputeResult.skipped} 件スキップ
+          </div>
+        )}
+      </div>
 
       <div className="wti-fallback">
         World Triathlon に掲載されていない非公式レースの結果がある場合は、

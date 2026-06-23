@@ -161,6 +161,40 @@
   font-size: 0.9rem;
 }
 
+.wti-maintenance {
+  margin-top: 2rem;
+  padding: 1rem 1.2rem;
+  background: var(--bg-card, var(--bg-hover));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.wti-maintenance-title {
+  margin: 0 0 0.4rem 0;
+  font-size: 1rem;
+}
+
+.wti-maintenance-desc {
+  margin: 0 0 0.7rem 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.wti-maintenance-desc code {
+  padding: 0.05rem 0.3rem;
+  background: rgba(0, 0, 0, 0.06);
+  border-radius: 3px;
+  font-size: 0.78rem;
+}
+
+.wti-maintenance-actions {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.6rem;
+}
+
 .wti-fallback {
   margin-top: 2rem;
   padding: 0.7rem 0.9rem;

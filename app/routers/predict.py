@@ -147,6 +147,10 @@ async def upload_startlist(
     event_id: str | None = Query(default=None),
     event_date: str | None = Query(default=None),
     race_name: str | None = Query(default=None),
+    win_points: int | None = Query(
+        default=None,
+        description="優勝ポイント。指定時は Race 新規作成・既存 Race の更新で使用する",
+    ),
     session: Session = Depends(get_db),
 ):
     """
@@ -189,11 +193,20 @@ async def upload_startlist(
                     race_date = date_.fromisoformat(event_date)
                 except ValueError:
                     pass
-            race = Race(event_id=event_id, date=race_date, points=500, name=race_name or None)
+            race = Race(
+                event_id=event_id,
+                date=race_date,
+                points=win_points if win_points is not None else 500,
+                name=race_name or None,
+            )
             session.add(race)
             session.flush()
-        elif race and race_name and not race.name:
-            race.name = race_name
+        else:
+            if race and race_name and not race.name:
+                race.name = race_name
+            # 優勝ポイントは「明示的に指定された場合のみ」上書きする
+            if race and win_points is not None and race.points != win_points:
+                race.points = win_points
 
         if race:
             for old in session.exec(
